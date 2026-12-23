@@ -1,0 +1,8 @@
+﻿# 大文件由 GitHub Releases 分发，不提交进 Git
+*.exe
+*.pck
+*.zip
+release/
+work/
+tools/
+*.log
