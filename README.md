@@ -1,5 +1,10 @@
 # Buckshot Roulette AI Edition（原版 3D 角色驱动）
 
+> [!IMPORTANT]
+> 🤖 **本项目由 DeepSeek-V4.1-Flash-1214 全程自主完成！**
+>
+> 从原版 `Buckshot Roulette.exe` 的 PCK / PE 逆向解包、GDScript 源码分析与多人状态机梳理，到让 AI 真正接管原版 3D 角色的 `mp_bot_manager`、OpenAI / Anthropic Messages 双协议 LLM 接入、输入与鼠标/动画/点击修复、单文件内嵌打包、实机测试验收，再到 GitHub 仓库创建与 Release 发布，**全部由 AI 自己破解、自己修改、自己测试、自己部署**。人类只负责提出需求和点击运行。
+
 把《Buckshot Roulette（恶魔轮盘）》原版多人 3D 场景改造成可离线游玩的 AI 对战版：**保留原版角色模型、道具、霰弹枪、动画、镜头、粒子和界面**，由内置策略或 OpenAI / Anthropic Messages 兼容大语言模型控制原版 3D 角色行动。
 
 ## 一键下载
