@@ -62,6 +62,16 @@
 ```
 
 
+### 可滚动 AI 设置弹窗、思考强度滑块与 ⚡ 1.5x 开关（新增）
+
+- **弹窗可滚动**：AI 设置弹窗改为固定高度，字段区放进 `ScrollContainer`（右侧滚动条，支持鼠标滚轮/拖动）；底部的同步选项、「测试连接」「取消」「保存」始终固定可见，小窗口下不再被截断。
+- **Effort 思考强度滑块**：8 个离散等级，实际显示英文：`Off < Minimal < Low < Medium < High < XHigh < Max < Ultra`，每个 AI 席位独立保存。
+  - OpenAI 兼容协议：非 Off 时在请求体发送 `"reasoning_effort": "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra"`；`Off` 完全不发送该字段（保持旧行为，兼容 DeepSeek 官方等不支持此字段的接口）。
+  - Anthropic Messages 协议：非 Off 时发送扩展思考 `"thinking": {"type":"enabled","budget_tokens": N}`，并将 `temperature` 设为 1.0；若当前 `max_tokens` 不大于思考预算，程序会自动提高 `max_tokens = budget + 1024`（上限 32768）。预算映射：Minimal 1024、Low 2048、Medium 4096、High 8192、XHigh 12288、Max 16384、Ultra 24576。
+  - 不同模型/中转站支持的等级不同；若官方接口只接受 low/medium/high，请选择对应档位，收到 400 时换档或调回 Off。
+- **⚡ 1.5x 加速开关**：位于 Effort 行右侧，关闭显示 `⚡ 1.5x OFF`，开启显示 `⚡ 1.5x ON` 并高亮。开启后在请求体附加 `"speed": 1.5`（OpenAI 与 Anthropic 均只在开启时发送；作为加速扩展字段，需中转站/模型接口实际支持；不支持时关闭即可恢复原请求）。默认关闭，不影响旧配置。
+- 已用模拟接口核对请求体：OpenAI `high + 1.5x` 发送 `reasoning_effort=high, speed=1.5`；Anthropic `XHigh + 1.5x` 发送 `thinking.budget_tokens=12288, max_tokens=13312, temperature=1, speed=1.5`；`Off` 且未开启加速时以上字段均不发送。
+
 ### 从接口拉取模型列表（新增）
 
 - AI 设置弹窗「模型名称」右侧新增 **拉取模型** 按钮：点击后按当前协议请求模型列表接口，并在下方显示「选择模型」下拉框。

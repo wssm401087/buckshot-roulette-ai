@@ -282,9 +282,13 @@ Authorization: Bearer sk-你的Key
     { "role": "user", "content": "当前战局（JSON，程序生成）：\n{...}\n\n请从 legal_actions 中选一个动作，只输出 JSON 对象。" }
   ],
   "temperature": 0.4,
-  "stream": false
+  "stream": false,
+  "reasoning_effort": "high",
+  "speed": 1.5
 }
 ```
+
+> `reasoning_effort` 仅在界面 Effort 非 Off 时发送（Off 不发送）；`speed: 1.5` 仅在 ⚡ 1.5x 开启时发送；两者均为可选字段，旧配置默认不发送。
 
 对应的标准返回（`choices[0].message.content` 里是字符串，字符串内容才是动作 JSON）：
 
@@ -342,10 +346,14 @@ Authorization: Bearer sk-ant-你的Key
   "messages": [
     { "role": "user", "content": "当前战局（JSON，程序生成）：\n{...}\n\n请从 legal_actions 中选一个动作，只输出 JSON 对象。" }
   ],
-  "temperature": 0.4,
-  "stream": false
+  "temperature": 1.0,
+  "stream": false,
+  "thinking": { "type": "enabled", "budget_tokens": 8192 },
+  "speed": 1.5
 }
 ```
+
+> Anthropic 的 Effort 非 Off 时映射为扩展思考预算（Minimal 1024 / Low 2048 / Medium 4096 / High 8192 / XHigh 12288 / Max 16384 / Ultra 24576），同时 `temperature` 固定为 1.0，必要时自动提高 `max_tokens` 到预算 + 1024；Off 不发送 `thinking`。`speed: 1.5` 仅在 ⚡ 1.5x 开启时附加。
 
 正常返回：
 

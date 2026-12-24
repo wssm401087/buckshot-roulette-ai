@@ -23,6 +23,7 @@ const PRESETS := {
 	"custom": {"label": "自定义 / 中转站（OpenAI 或 Anthropic）", "base_url": "", "model": ""}
 }
 const PRESET_ORDER := ["ollama", "lmstudio", "openai", "deepseek", "custom"]
+const EFFORT_LEVELS := ["Off", "Minimal", "Low", "Medium", "High", "XHigh", "Max", "Ultra"]
 
 var C_BG = Color(0.035, 0.048, 0.043)
 var C_PANEL = Color(0.075, 0.100, 0.088)
@@ -450,6 +451,8 @@ func _default_seat_cfg() -> Dictionary:
 		"temperature": 0.4,
 		"timeout": 45,
 		"max_tokens": 1024,
+		"reasoning_effort": "off",
+		"fast_mode": false,
 		"extra_system": ""
 	}
 
@@ -508,6 +511,9 @@ func _load_settings() -> void:
 			c.temperature = clampf(float(src.get("temperature", 0.4)), 0.0, 2.0)
 			c.timeout = clampi(int(src.get("timeout", 45)), 5, 300)
 			c.max_tokens = clampi(int(src.get("max_tokens", 1024)), 64, 16384)
+			var effort_loaded := str(src.get("reasoning_effort", "off")).to_lower()
+			c.reasoning_effort = effort_loaded if effort_loaded in ["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] else "off"
+			c.fast_mode = bool(src.get("fast_mode", false))
 			c.extra_system = str(src.get("extra_system", ""))
 			settings.configs[i] = c
 
@@ -879,7 +885,8 @@ func _on_config_pressed(seat: int) -> void:
 	config_overlay.add_child(center)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var panel := _panel(C_PANEL, C_ACCENT, 18, 14, 18, 14)
-	panel.custom_minimum_size = Vector2(680, 0)
+	# 固定弹窗高度并把字段放进 ScrollContainer，窗口较矮时整个设置页仍可上下滚动。
+	panel.custom_minimum_size = Vector2(680, 506)
 	center.add_child(panel)
 	var v := _vbox(8)
 	panel.add_child(v)
@@ -896,8 +903,16 @@ func _on_config_pressed(seat: int) -> void:
 	mode_row.add_child(mode_opt)
 	config_controls["mode"] = mode_opt
 	v.add_child(_hsep())
+	var fields_scroll := ScrollContainer.new()
+	fields_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	fields_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	fields_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	fields_scroll.follow_focus = false
+	v.add_child(fields_scroll)
+	config_controls["fields_scroll"] = fields_scroll
 	var fields := _vbox(6)
-	v.add_child(fields)
+	fields.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	fields_scroll.add_child(fields)
 	config_controls["fields"] = fields
 
 	var preset_row := _hbox(8)
@@ -1002,7 +1017,7 @@ func _on_config_pressed(seat: int) -> void:
 	config_controls["timeout"] = timeout_spin
 	params_row.add_child(_label("输出", 12, C_MUTED))
 	var tokens_spin := SpinBox.new()
-	tokens_spin.min_value = 64; tokens_spin.max_value = 16384; tokens_spin.step = 64
+	tokens_spin.min_value = 64; tokens_spin.max_value = 32768; tokens_spin.step = 64
 	tokens_spin.value = int(cfg.get("max_tokens", 1024))
 	tokens_spin.suffix = " tok"
 	tokens_spin.custom_minimum_size = Vector2(106, 0)
@@ -1010,6 +1025,41 @@ func _on_config_pressed(seat: int) -> void:
 	params_row.add_child(tokens_spin)
 	config_controls["max_tokens"] = tokens_spin
 	params_row.add_child(_expander())
+
+	# 推理强度控制（实际显示英文等级）与 ⚡ 1.5x 加速开关。
+	var effort_row := _hbox(8)
+	fields.add_child(effort_row)
+	effort_row.add_child(_fixed_label("Effort", 88))
+	var effort_slider := HSlider.new()
+	effort_slider.min_value = 0; effort_slider.max_value = EFFORT_LEVELS.size() - 1; effort_slider.step = 1
+	var effort_loaded := str(cfg.get("reasoning_effort", "off")).to_lower()
+	var effort_index := 0
+	for i in range(EFFORT_LEVELS.size()):
+		if EFFORT_LEVELS[i].to_lower() == effort_loaded:
+			effort_index = i
+			break
+	effort_slider.value = effort_index
+	effort_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	effort_slider.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	effort_slider.tooltip_text = "Reasoning effort: Off < Minimal < Low < Medium < High < XHigh < Max < Ultra"
+	effort_row.add_child(effort_slider)
+	var effort_value := _label(EFFORT_LEVELS[effort_index], 13, C_ACCENT)
+	effort_value.custom_minimum_size = Vector2(68, 0)
+	effort_value.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	effort_row.add_child(effort_value)
+	effort_slider.value_changed.connect(_on_effort_slider_changed.bind(effort_value))
+	config_controls["effort"] = effort_slider
+	config_controls["effort_label"] = effort_value
+	var fast_btn := _button("⚡ 1.5x", Callable(), false, 30)
+	fast_btn.toggle_mode = true
+	fast_btn.button_pressed = bool(cfg.get("fast_mode", false))
+	fast_btn.add_theme_font_size_override("font_size", 12)
+	fast_btn.custom_minimum_size = Vector2(108, 30)
+	fast_btn.tooltip_text = "1.5x speed mode. When ON, sends speed=1.5 to supported APIs/relays."
+	fast_btn.toggled.connect(_on_fast_mode_toggled.bind(fast_btn))
+	_on_fast_mode_toggled(fast_btn.button_pressed, fast_btn)
+	effort_row.add_child(fast_btn)
+	config_controls["fast_mode"] = fast_btn
 
 	var extra_l := _label("追加系统提示（可选，仅对该席位生效）", 12, C_MUTED)
 	fields.add_child(extra_l)
@@ -1055,6 +1105,17 @@ func _on_dialog_mode_changed(_index: int) -> void:
 func _on_protocol_selected(_index: int) -> void:
 	_invalidate_model_picker()
 	_apply_dialog_mode_state()
+
+
+func _on_effort_slider_changed(value: float, value_label: Label) -> void:
+	var idx := clampi(int(round(value)), 0, EFFORT_LEVELS.size() - 1)
+	if value_label != null and is_instance_valid(value_label):
+		value_label.text = EFFORT_LEVELS[idx]
+
+
+func _on_fast_mode_toggled(enabled: bool, btn: Button) -> void:
+	if btn != null and is_instance_valid(btn):
+		btn.text = "⚡ 1.5x ON" if enabled else "⚡ 1.5x OFF"
 
 
 func _invalidate_model_picker() -> void:
@@ -1165,7 +1226,7 @@ func _set_disable_recursive(node: Node, disabled_state: bool) -> void:
 	if node is LineEdit or node is TextEdit:
 		node.set("editable", not disabled_state)
 		(node as Control).mouse_filter = Control.MOUSE_FILTER_IGNORE if disabled_state else Control.MOUSE_FILTER_STOP
-	elif node is OptionButton or node is SpinBox or node is CheckBox or node is Button:
+	elif node is OptionButton or node is SpinBox or node is CheckBox or node is Button or node is HSlider:
 		node.set("disabled", disabled_state)
 	for child in node.get_children():
 		_set_disable_recursive(child, disabled_state)
@@ -1195,6 +1256,8 @@ func _dialog_cfg_from_controls() -> Dictionary:
 	var temp_spin: SpinBox = config_controls.get("temperature")
 	var timeout_spin: SpinBox = config_controls.get("timeout")
 	var tokens_spin: SpinBox = config_controls.get("max_tokens")
+	var effort_slider: HSlider = config_controls.get("effort")
+	var fast_btn: Button = config_controls.get("fast_mode")
 	var proto_opt: OptionButton = config_controls.get("protocol")
 	var extra_edit: TextEdit = config_controls.get("extra_system")
 	var preset_key: String = PRESET_ORDER[clampi(preset_opt.selected, 0, PRESET_ORDER.size() - 1)] if preset_opt != null else "custom"
@@ -1208,6 +1271,8 @@ func _dialog_cfg_from_controls() -> Dictionary:
 		"temperature": float(temp_spin.value) if temp_spin != null else 0.4,
 		"timeout": int(timeout_spin.value) if timeout_spin != null else 45,
 		"max_tokens": int(tokens_spin.value) if tokens_spin != null else 1024,
+		"reasoning_effort": EFFORT_LEVELS[clampi(int(round(effort_slider.value)), 0, EFFORT_LEVELS.size() - 1)].to_lower() if effort_slider != null else "off",
+		"fast_mode": bool(fast_btn.button_pressed) if fast_btn != null else false,
 		"extra_system": extra_edit.text if extra_edit != null else ""
 	}
 

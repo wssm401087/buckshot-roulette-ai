@@ -6,6 +6,10 @@ extends Node
 
 const Rules = preload("res://ai/ai_rules.gd")
 const ANTHROPIC_VERSION := "2023-06-01"
+const EFFORT_BUDGETS := {
+	"minimal": 1024, "low": 2048, "medium": 4096, "high": 8192,
+	"xhigh": 12288, "max": 16384, "ultra": 24576
+}
 var _requests: Array = []
 
 
@@ -208,6 +212,11 @@ func _chat_openai(config: Dictionary, messages: Array) -> Dictionary:
 		"temperature": temperature,
 		"stream": false
 	}
+	var effort := str(config.get("reasoning_effort", "off")).strip_edges().to_lower()
+	if effort in ["minimal", "low", "medium", "high", "xhigh", "max", "ultra"]:
+		body["reasoning_effort"] = effort
+	if bool(config.get("fast_mode", false)):
+		body["speed"] = 1.5
 	var resp := await _post_json(url, headers, body, int(config.get("timeout", 45)))
 	if not bool(resp.get("ok", false)):
 		return resp
@@ -275,7 +284,7 @@ func _chat_anthropic(config: Dictionary, messages: Array) -> Dictionary:
 			anth_messages.append({"role": "user", "content": content})
 	if anth_messages.is_empty():
 		anth_messages.append({"role": "user", "content": "请继续。"})
-	var max_tokens := clampi(int(config.get("max_tokens", 1024)), 64, 16384)
+	var max_tokens := clampi(int(config.get("max_tokens", 1024)), 64, 32768)
 	var temperature := clampf(float(config.get("temperature", 0.4)), 0.0, 1.0)
 	var body := {
 		"model": model,
@@ -286,6 +295,17 @@ func _chat_anthropic(config: Dictionary, messages: Array) -> Dictionary:
 	}
 	if not system_parts.is_empty():
 		body["system"] = "\n\n".join(system_parts)
+	var effort := str(config.get("reasoning_effort", "off")).strip_edges().to_lower()
+	if EFFORT_BUDGETS.has(effort):
+		var budget := int(EFFORT_BUDGETS[effort])
+		if budget >= max_tokens:
+			max_tokens = mini(budget + 1024, 32768)
+			body["max_tokens"] = max_tokens
+		body["thinking"] = {"type": "enabled", "budget_tokens": budget}
+		# Anthropic 扩展思考要求 temperature=1。
+		body["temperature"] = 1.0
+	if bool(config.get("fast_mode", false)):
+		body["speed"] = 1.5
 	var resp := await _post_json(url, headers, body, int(config.get("timeout", 45)))
 	if not bool(resp.get("ok", false)):
 		return resp

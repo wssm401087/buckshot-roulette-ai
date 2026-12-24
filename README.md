@@ -38,6 +38,9 @@ SHA-256：
   - OpenAI 兼容 `/chat/completions`；
   - Anthropic Messages `/v1/messages`（支持 Claude 官方或中转站）。
 - **模型列表拉取**：设置弹窗里点击「拉取模型」可从接口拉取模型并下拉选择，也支持手动填写模型名。
+- **可滚动 AI 设置弹窗**：小窗口下字段区可用滚轮/滚动条上下滚动，底部测试/保存按钮固定可见。
+- **Effort 思考强度滑块**：`Off < Minimal < Low < Medium < High < XHigh < Max < Ultra` 八档，实际显示英文；OpenAI 发送 `reasoning_effort`，Anthropic 映射为扩展思考预算。
+- **⚡ 1.5x 加速开关**：开启后请求附加 `speed: 1.5`（需接口支持），默认关闭。
 - **任意名字**：人类与 AI 名字无长度和中英文限制，支持符号/Emoji，并显示在原版角色头顶。
 - **完整规则与信息隔离**：每个 LLM 会收到完整中文规则书、自己可见的战局 JSON、私有弹膛知识与 `legal_actions`；看不到画面、隐藏弹膛顺序或他人私有知识。
 - **非法输出处理**：JSON/动作不合法时自动修正重试一次，仍失败回退内置策略。
