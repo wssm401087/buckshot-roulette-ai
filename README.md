@@ -9,15 +9,15 @@
 
 ## 一键下载
 
-### [⬇️ 下载 Windows 完整版 ZIP（约 943 MB）](https://github.com/wssm401087/buckshot-roulette-ai/releases/download/v1.3.0/Buckshot-Roulette-AI-Edition-v1.3.0-win64.zip)
+### [⬇️ 下载 Windows 完整版 ZIP（约 943 MB）](https://github.com/wssm401087/buckshot-roulette-ai/releases/download/v1.4.0/Buckshot-Roulette-AI-Edition-v1.4.0-win64.zip)
 
 SHA-256：
 
 ```text
-9d28df3a7195c8d0edcfc4b5c765d2734988eed20cebac3ca63ba05cfbeddb7f
+83bad77312c48f493d3a66c4f8579adce71bec68c342324949d7923c3e4a34e1
 ```
 
-也可以直接到 [Releases 页面](https://github.com/wssm401087/buckshot-roulette-ai/releases/tag/v1.3.0) 下载。
+也可以直接到 [Releases 页面](https://github.com/wssm401087/buckshot-roulette-ai/releases/tag/v1.4.0) 下载。
 
 ### 解压后怎么用
 
