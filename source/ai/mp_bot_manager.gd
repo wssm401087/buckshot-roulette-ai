@@ -654,6 +654,10 @@ func _advance_busy() -> void:
 		return
 	var stage := str(busy.get("stage", ""))
 	var now := _now_ms()
+	if int(p.health_current) <= 0 and stage in ["jammer_wait", "adrenaline_wait", "adrenaline_waiting_response", "adrenaline_jammer_wait", "item_wait"]:
+		_force_release_item(p)
+		_complete_busy()
+		return
 	match stage:
 		"jammer_wait":
 			if now >= int(busy.fire_at):
@@ -760,7 +764,13 @@ func _force_release_item(p) -> void:
 			ii.jammer.speaker_fp_jammer_bootup_idle.stop()
 		if ii.jammer.get("speaker_tp_jammer_bootup_idle") != null:
 			ii.jammer.speaker_tp_jammer_bootup_idle.stop()
+		if ii.jammer.get("speaker_fp_jammer_beep_single") != null:
+			ii.jammer.speaker_fp_jammer_beep_single.stop()
+		ii.jammer.looping = false
 		p.is_viewing_jammer = false
+	if p.get("jammer_manager") != null:
+		p.jammer_manager.looping = false
+	p.is_on_jammer_selection = false
 	if p.get("oscillator_manager") != null:
 		p.oscillator_manager.LerpToOriginal("hands")
 	p.is_on_secondary_interaction = false
