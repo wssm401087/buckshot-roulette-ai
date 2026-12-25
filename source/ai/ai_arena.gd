@@ -5,6 +5,7 @@ const Rules = preload("res://ai/ai_rules.gd")
 const GameEngine = preload("res://ai/ai_game.gd")
 const BuiltinAI = preload("res://ai/ai_builtin.gd")
 const LLMProvider = preload("res://ai/ai_provider.gd")
+const LogStore = preload("res://ai/ai_log_store.gd")
 
 const SETTINGS_PATH := "user://ai_arena_settings.json"
 const MODE_HUMAN_AI := "human_vs_ai"
@@ -53,6 +54,10 @@ var provider_opts: Dictionary = {}
 var config_overlay: Control = null
 var config_editing_seat: int = -1
 var config_controls: Dictionary = {}
+var log_overlay: Control = null
+var log_body_v: VBoxContainer = null
+var log_match_opt: OptionButton = null
+var log_match_order: Array = []
 var picker_overlay: Control = null
 var rounds_spin: SpinBox
 var loads_opt: OptionButton
@@ -550,6 +555,8 @@ func _show_setup() -> void:
 	current_thinking = ""
 	if provider != null:
 		provider.cancel_all()
+	if not LogStore.current.is_empty():
+		LogStore.finish_match("已返回配置页")
 	screen = "setup"
 	engine = null
 	_ensure_mouse_cursor_visible.call_deferred()
@@ -573,6 +580,9 @@ func _show_setup() -> void:
 	title_box.add_child(title)
 	title_box.add_child(_label("中文离线版 · 人机对战 / AI 对抗 / 多人 AI 房", 12, C_MUTED))
 	header.add_child(_expander())
+	var log_btn := _button("日志", _on_log_button_pressed, false, 30)
+	log_btn.tooltip_text = "查看本次运行的对局日志（仅内存保存，不写本地文件，退出程序自动清空）"
+	header.add_child(log_btn)
 	var classic_btn := _button("原版游戏", _open_classic, false, 30)
 	classic_btn.tooltip_text = "进入原始游戏菜单（多人联机仍为原版在线联机，不经过 AI 房）"
 	header.add_child(classic_btn)
@@ -853,7 +863,296 @@ func _on_speed_changed(value: float) -> void:
 
 
 func _on_quit_pressed() -> void:
+	LogStore.clear_all()
 	get_tree().quit()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		LogStore.clear_all()
+
+
+func _log_mode_text(mode: String) -> String:
+	match mode:
+		"human_vs_ai":
+			return "单人 · 人机对战"
+		"ai_vs_ai_single":
+			return "单人 · AI 对抗观战"
+		"multi_ai":
+			return "多人 · AI 房"
+		_:
+			return mode
+
+
+func _log_role_text(entry: Dictionary) -> String:
+	var kind := str(entry.get("kind", "unknown"))
+	var model := str(entry.get("model", ""))
+	var protocol := str(entry.get("protocol", ""))
+	if kind == "human":
+		return "真人玩家"
+	if kind == "llm":
+		var t := "AI 模型 · " + (model if model != "" else "未记录模型名")
+		if protocol != "":
+			t += " · " + ("Anthropic Messages" if protocol == "anthropic" else "OpenAI 兼容")
+		return t
+	if kind == "builtin":
+		return "系统 AI（内置策略）"
+	return "未知席位"
+
+
+func _log_make_text_view(text: String, height: int = 150) -> TextEdit:
+	var te := TextEdit.new()
+	te.text = text
+	te.editable = false
+	te.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	te.scroll_fit_content_height = false
+	te.custom_minimum_size = Vector2(0, height)
+	te.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	te.add_theme_font_size_override("font_size", 12)
+	te.add_theme_color_override("font_color", C_TEXT)
+	return te
+
+
+func _log_make_toggle_text(title: String, text: String, height: int = 150) -> VBoxContainer:
+	var box := _vbox(3)
+	box.add_child(_label(title, 11, C_MUTED))
+	box.add_child(_log_make_text_view(text, height))
+	box.visible = false
+	return box
+
+
+func _log_toggle_on(on: bool, btn: Button, box: Control, base_text: String) -> void:
+	box.visible = on
+	btn.text = ("▾ " if on else "▸ ") + base_text
+
+
+func _log_add_toggle(parent: VBoxContainer, base_text: String, title: String, text: String, height: int = 150) -> void:
+	var box := _log_make_toggle_text(title, text, height)
+	var btn := _button("▸ " + base_text, Callable(), false, 26)
+	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	btn.add_theme_font_size_override("font_size", 11)
+	btn.toggle_mode = true
+	btn.toggled.connect(_log_toggle_on.bind(btn, box, base_text))
+	parent.add_child(btn)
+	parent.add_child(box)
+
+
+func _log_find_call(match_data: Dictionary, call_id: int) -> Dictionary:
+	for c in match_data.get("llm_calls", []):
+		if int(c.get("id", -1)) == call_id:
+			return c
+	return {}
+
+
+func _log_append_llm_call(parent: VBoxContainer, call: Dictionary, match_data: Dictionary) -> void:
+	var block := _panel(Color(0.07, 0.11, 0.10), Color(0.22, 0.36, 0.30), 10, 8, 10, 8)
+	parent.add_child(block)
+	var v := _vbox(4)
+	block.add_child(v)
+	var ok := bool(call.get("success", false))
+	var applied := bool(call.get("applied", false))
+	var fallback := bool(call.get("fallback_used", false))
+	var outcome := "模型调用成功" if ok else "模型调用失败"
+	if applied:
+		outcome += " · 动作已执行"
+	elif fallback:
+		outcome += " · 已切换到系统内置逻辑（回退）"
+	elif str(call.get("fallback_reason", "")) != "":
+		outcome += " · " + str(call.get("fallback_reason", ""))
+	var head_color: Color = C_TEAL if ok and applied else (C_ORANGE if ok else C_RED)
+	v.add_child(_wrapped_label("模型调用 · " + outcome, 13, head_color))
+	var model_line := "模型：%s ｜ 协议：%s ｜ Effort：%s ｜ ⚡ 1.5x：%s ｜ 温度：%.2f ｜ max_tokens：%d" % [
+		str(call.get("model", "")), "Anthropic Messages" if str(call.get("protocol", "")) == "anthropic" else "OpenAI 兼容",
+		str(call.get("effort", "off")), "ON" if bool(call.get("fast_mode", false)) else "OFF",
+		float(call.get("temperature", 0.0)), int(call.get("max_tokens", 0))
+	]
+	v.add_child(_wrapped_label(model_line, 11, C_MUTED))
+	if str(call.get("endpoint", "")) != "":
+		v.add_child(_wrapped_label("请求地址：" + str(call.get("endpoint", "")), 11, C_MUTED))
+	if str(call.get("fallback_reason", "")) != "":
+		v.add_child(_wrapped_label("回退说明：" + str(call.get("fallback_reason", "")), 11, C_ORANGE))
+	var attempts: Array = call.get("attempts", [])
+	for ai in range(attempts.size()):
+		var a: Dictionary = attempts[ai]
+		var http_status := int(a.get("http_status", 0))
+		var status_text := ("HTTP %d" % http_status) if http_status > 0 else "无 HTTP 响应（网络失败 / 超时）"
+		var result_text := ""
+		if bool(a.get("accepted", false)):
+			result_text = "响应有效，动作已通过合法校验"
+		elif bool(a.get("http_ok", false)):
+			result_text = "收到响应：" + str(a.get("validation_error", "动作校验未通过"))
+		else:
+			result_text = "请求失败：" + str(a.get("error", "未知错误"))
+		var att_color: Color = C_TEAL if bool(a.get("accepted", false)) else C_RED
+		v.add_child(_wrapped_label("第 %d 次请求 ｜ %s ｜ %s" % [int(a.get("attempt", ai + 1)), status_text, result_text], 12, att_color))
+		var input_text := ""
+		for msg in a.get("request_messages", []):
+			if not (msg is Dictionary):
+				continue
+			var role := str(msg.get("role", "user"))
+			var role_zh := "系统提示词" if role == "system" else ("模型上次回复" if role == "assistant" else "用户消息")
+			input_text += "【%s】\n%s\n\n" % [role_zh, str(msg.get("content", ""))]
+		if input_text == "":
+			input_text = "（未记录到请求内容）"
+		_log_add_toggle(v, "查看模型输入内容", "模型输入（实际发送的消息）", input_text, 170)
+		var content_text := str(a.get("content", ""))
+		if content_text.strip_edges() == "":
+			content_text = "（没有返回正文）" + (("\n错误：" + str(a.get("error", ""))) if str(a.get("error", "")) != "" else "")
+		_log_add_toggle(v, "查看模型输出内容", "模型返回正文", content_text, 110)
+		var thinking_text := str(a.get("thinking", ""))
+		if thinking_text.strip_edges() != "":
+			_log_add_toggle(v, "查看模型思考内容", "模型思考内容（thinking / reasoning）", thinking_text, 150)
+		else:
+			v.add_child(_wrapped_label("思考内容：该响应没有返回思考内容（模型未启用思考，或中转站未透传 reasoning / thinking 字段）。", 11, C_MUTED))
+		var raw_text := str(a.get("raw", ""))
+		if raw_text.strip_edges() != "" and raw_text != content_text:
+			_log_add_toggle(v, "查看原始响应 JSON", "原始响应内容", raw_text, 140)
+
+
+func _log_build_turn(parent: VBoxContainer, turn: Dictionary, match_data: Dictionary) -> void:
+	var card := _panel(Color(0.055, 0.075, 0.065), C_BORDER, 12, 9, 12, 9)
+	parent.add_child(card)
+	var v := _vbox(5)
+	card.add_child(v)
+	var actor := int(turn.get("actor", -1))
+	var title_row := _hbox(8)
+	v.add_child(title_row)
+	title_row.add_child(_label("行动 #%d · %s（座位 %d）" % [int(turn.get("index", 0)), str(turn.get("actor_name", "")), actor], 14, C_TEXT))
+	title_row.add_child(_expander())
+	title_row.add_child(_label(_log_role_text(turn), 11, C_MUTED))
+	var actions: Array = turn.get("actions", [])
+	var item_count := 0
+	var shot_count := 0
+	for a in actions:
+		if str(a.get("type", "")) == "item":
+			item_count += 1
+		elif str(a.get("type", "")) == "shoot":
+			shot_count += 1
+	v.add_child(_wrapped_label("本回合：使用 / 夺取道具 %d 次 ｜ 开枪 %d 次" % [item_count, shot_count], 11, C_ACCENT))
+	if actions.is_empty():
+		v.add_child(_wrapped_label("本回合没有记录到道具或开枪动作（可能被干扰器跳过、回合中断，或仅进行了思考/模型失败回退）。", 12, C_MUTED))
+	else:
+		for a in actions:
+			v.add_child(_wrapped_label("• " + str(a.get("text", "")), 12, C_TEXT))
+			if str(a.get("detail", "")) != "":
+				v.add_child(_wrapped_label("    ↳ " + str(a.get("detail", "")), 11, C_MUTED))
+	for cid in turn.get("llm_call_ids", []):
+		var call := _log_find_call(match_data, int(cid))
+		if not call.is_empty():
+			_log_append_llm_call(v, call, match_data)
+	if str(turn.get("kind", "")) == "builtin":
+		v.add_child(_wrapped_label("系统 AI 使用本地内置策略决策，没有调用外部大模型。", 11, C_MUTED))
+	elif str(turn.get("kind", "")) == "human":
+		v.add_child(_wrapped_label("真人玩家亲自操作，没有调用外部大模型。", 11, C_MUTED))
+
+
+func _populate_log_body(match_data: Dictionary) -> void:
+	if log_body_v == null or not is_instance_valid(log_body_v):
+		return
+	for ch in log_body_v.get_children():
+		log_body_v.remove_child(ch)
+		ch.queue_free()
+	if match_data.is_empty():
+		log_body_v.add_child(_wrapped_label("还没有对局日志。开始一局并结束一轮后，这里会显示每位玩家的行动与模型调用详情。", 14, C_MUTED))
+		return
+	var state_text := "已结束 · " + str(match_data.get("ended_at", "")) if bool(match_data.get("finished", false)) else "进行中 / 未正常结算"
+	var info := "开始时间：%s ｜ 状态：%s ｜ 模式：%s ｜ 设置轮数：%d" % [
+		str(match_data.get("started_at", "")), state_text, _log_mode_text(str(match_data.get("mode", ""))), int(match_data.get("rounds_total", 0))
+	]
+	log_body_v.add_child(_wrapped_label(info, 12, C_MUTED))
+	log_body_v.add_child(_wrapped_label("本面板只展示当前进程内存里的日志：不写入本地文件，退出程序后自动清空。", 11, C_MUTED))
+	var participants: Dictionary = match_data.get("participants", {})
+	var socks: Array = participants.keys()
+	socks.sort_custom(func(a, b): return int(a) < int(b))
+	var ppl_text := ""
+	for sock in socks:
+		var pe: Dictionary = participants[sock]
+		if ppl_text != "":
+			ppl_text += "\n"
+		ppl_text += "• %s（座位 %s）— %s" % [str(pe.get("name", "")), str(sock), _log_role_text(pe)]
+	log_body_v.add_child(_wrapped_label("参战阵容：\n" + ppl_text if ppl_text != "" else "参战阵容：尚未记录到席位信息", 12, C_TEXT))
+	log_body_v.add_child(_hsep())
+	var rounds: Array = match_data.get("rounds", [])
+	if rounds.is_empty():
+		log_body_v.add_child(_wrapped_label("本局还没有记录到已开始的回合。", 12, C_MUTED))
+		return
+	for r in rounds:
+		var winner_socket := int(r.get("winner_socket", -1))
+		var round_title := "━━ 第 %d 轮" % int(r.get("number", 0))
+		round_title += (" · 本轮胜者：%s（座位 %d）" % [str(r.get("winner_name", "")), winner_socket]) if winner_socket >= 0 else " · 进行中 / 尚未结算"
+		round_title += " ━━"
+		log_body_v.add_child(_wrapped_label(round_title, 15, C_ACCENT))
+		var turns: Array = r.get("turns", [])
+		if turns.is_empty():
+			log_body_v.add_child(_wrapped_label("本轮暂无行动记录。", 12, C_MUTED))
+		for turn in turns:
+			_log_build_turn(log_body_v, turn, match_data)
+		log_body_v.add_child(_wrapped_label("", 4, C_MUTED))
+
+
+func _on_log_match_selected(idx: int) -> void:
+	if idx < 0 or idx >= log_match_order.size():
+		return
+	_populate_log_body(LogStore.matches[int(log_match_order[idx])])
+
+
+func _on_log_button_pressed() -> void:
+	if log_overlay != null and is_instance_valid(log_overlay):
+		log_overlay.queue_free()
+	log_overlay = ColorRect.new()
+	(log_overlay as ColorRect).color = Color(0.0, 0.0, 0.0, 0.84)
+	(log_overlay as ColorRect).mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(log_overlay)
+	log_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var center := CenterContainer.new()
+	log_overlay.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var panel := _panel(C_PANEL, C_ACCENT, 18, 14, 18, 14)
+	panel.custom_minimum_size = Vector2(860, 506)
+	center.add_child(panel)
+	var v := _vbox(6)
+	panel.add_child(v)
+	var top := _hbox(8)
+	v.add_child(top)
+	top.add_child(_label("对局日志", 20, C_ACCENT))
+	top.add_child(_label("仅本次运行 · 内存保存", 11, C_MUTED))
+	top.add_child(_expander())
+	log_match_opt = OptionButton.new()
+	log_match_order = []
+	var match_count := LogStore.matches.size()
+	for i in range(match_count - 1, -1, -1):
+		var m: Dictionary = LogStore.matches[i]
+		var tag := "第 %d 局 · %s · %s" % [match_count - i if match_count > 0 else i + 1, str(m.get("started_at", "")), "已结束" if bool(m.get("finished", false)) else "进行中"]
+		log_match_opt.add_item(tag)
+		log_match_order.append(i)
+	if log_match_order.is_empty():
+		log_match_opt.add_item("暂无对局")
+		log_match_opt.disabled = true
+	log_match_opt.custom_minimum_size = Vector2(280, 0)
+	log_match_opt.item_selected.connect(_on_log_match_selected)
+	top.add_child(log_match_opt)
+	var close_btn := _button("关闭", Callable(), false, 30)
+	close_btn.pressed.connect(func():
+		if log_overlay != null and is_instance_valid(log_overlay):
+			log_overlay.queue_free()
+		log_overlay = null
+	)
+	top.add_child(close_btn)
+	v.add_child(_hsep())
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus = false
+	v.add_child(scroll)
+	log_body_v = _vbox(10)
+	log_body_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(log_body_v)
+	if log_match_order.is_empty():
+		_populate_log_body({})
+	else:
+		log_match_opt.select(0)
+		_populate_log_body(LogStore.matches[int(log_match_order[0])])
 
 
 func _open_classic() -> void:
@@ -1405,6 +1704,7 @@ func _launch_match(player_cfgs: Array, opts: Dictionary) -> void:
 			"provider": cfg.get("provider", {})
 		})
 	var rounds_n := clampi(int(opts.get("rounds", 3)), 1, 7)
+	LogStore.begin_match({"mode": str(settings.mode_key), "rounds": rounds_n})
 	GlobalVariables.ai_room_config = {
 		"players": entries,
 		"rounds": rounds_n,

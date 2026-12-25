@@ -5,6 +5,7 @@ extends Node
 ## 两者都使用 Godot 原生 HTTPRequest，不经过浏览器，本机地址无 CORS 限制。
 
 const Rules = preload("res://ai/ai_rules.gd")
+const LogStore = preload("res://ai/ai_log_store.gd")
 const ANTHROPIC_VERSION := "2023-06-01"
 const EFFORT_BUDGETS := {
 	"minimal": 1024, "low": 2048, "medium": 4096, "high": 8192,
@@ -219,19 +220,21 @@ func _chat_openai(config: Dictionary, messages: Array) -> Dictionary:
 		body["speed"] = 1.5
 	var resp := await _post_json(url, headers, body, int(config.get("timeout", 45)))
 	if not bool(resp.get("ok", false)):
+		resp["code"] = int(resp.get("code", resp.get("status", 0)))
+		resp["status"] = resp["code"]
 		return resp
 	var status := int(resp.get("status", 0))
 	var raw_body := str(resp.get("raw", ""))
 	var parsed = JSON.parse_string(raw_body)
 	if not (parsed is Dictionary):
-		return {"ok": false, "error": "HTTP %d：响应不是 JSON" % status, "code": status, "raw": raw_body.substr(0, 500)}
+		return {"ok": false, "error": "HTTP %d：响应不是 JSON" % status, "code": status, "raw": raw_body}
 	if status < 200 or status >= 300:
-		return {"ok": false, "error": "HTTP %d：%s" % [status, _extract_error(parsed)], "code": status, "raw": raw_body.substr(0, 800)}
+		return {"ok": false, "error": "HTTP %d：%s" % [status, _extract_error(parsed)], "code": status, "raw": raw_body, "thinking": _extract_openai_thinking(parsed)}
 	var choices = parsed.get("choices", [])
 	if not (choices is Array) or choices.is_empty():
 		if parsed.has("error"):
-			return {"ok": false, "error": "接口返回错误：" + _extract_error(parsed), "code": status, "raw": raw_body.substr(0, 800)}
-		return {"ok": false, "error": "响应中没有 choices", "code": status, "raw": raw_body.substr(0, 800)}
+			return {"ok": false, "error": "接口返回错误：" + _extract_error(parsed), "code": status, "raw": raw_body}
+		return {"ok": false, "error": "响应中没有 choices", "code": status, "raw": raw_body}
 	var message = choices[0].get("message", {})
 	var content = message.get("content", "")
 	var content_text := ""
@@ -243,9 +246,50 @@ func _chat_openai(config: Dictionary, messages: Array) -> Dictionary:
 				content_text += str(part.get("text", ""))
 	elif content != null:
 		content_text = str(content)
+	var thinking_text := _extract_openai_thinking(parsed)
 	if content_text.strip_edges() == "":
-		return {"ok": false, "error": "模型返回了空内容", "code": status, "raw": raw_body.substr(0, 800)}
-	return {"ok": true, "content": content_text, "code": status, "raw": raw_body}
+		return {"ok": false, "error": "模型返回了空内容", "code": status, "raw": raw_body, "thinking": thinking_text}
+	return {"ok": true, "content": content_text, "thinking": thinking_text, "code": status, "raw": raw_body}
+
+
+func _extract_openai_thinking(parsed: Dictionary) -> String:
+	var msg: Dictionary = {}
+	if parsed.get("choices") is Array and not parsed.choices.is_empty():
+		var first = parsed.choices[0]
+		if first is Dictionary:
+			var m = first.get("message", {})
+			if m is Dictionary:
+				msg = m
+	for source in [msg, parsed]:
+		if not (source is Dictionary):
+			continue
+		for key in ["reasoning_content", "reasoning", "thinking"]:
+			if not source.has(key):
+				continue
+			var val = source[key]
+			if val is String and str(val).strip_edges() != "":
+				return str(val)
+			if val is Dictionary:
+				for sub in ["summary", "text", "content", "thinking"]:
+					if val.get(sub) is String and str(val[sub]).strip_edges() != "":
+						return str(val[sub])
+			if val is Array:
+				var joined := ""
+				for part in val:
+					if part is String:
+						joined += part
+					elif part is Dictionary:
+						joined += str(part.get("text", part.get("thinking", part.get("summary", ""))))
+				if joined.strip_edges() != "":
+					return joined
+	if msg.get("content") is Array:
+		var t := ""
+		for part in msg["content"]:
+			if part is Dictionary and str(part.get("type", "")) in ["thinking", "reasoning", "reasoning_text", "summary_text"]:
+				t += str(part.get("thinking", part.get("text", "")))
+		if t.strip_edges() != "":
+			return t
+	return ""
 
 
 func _chat_anthropic(config: Dictionary, messages: Array) -> Dictionary:
@@ -308,15 +352,18 @@ func _chat_anthropic(config: Dictionary, messages: Array) -> Dictionary:
 		body["speed"] = 1.5
 	var resp := await _post_json(url, headers, body, int(config.get("timeout", 45)))
 	if not bool(resp.get("ok", false)):
+		resp["code"] = int(resp.get("code", resp.get("status", 0)))
+		resp["status"] = resp["code"]
 		return resp
 	var status := int(resp.get("status", 0))
 	var raw_body := str(resp.get("raw", ""))
 	var parsed = JSON.parse_string(raw_body)
 	if not (parsed is Dictionary):
-		return {"ok": false, "error": "HTTP %d：响应不是 JSON" % status, "code": status, "raw": raw_body.substr(0, 500)}
+		return {"ok": false, "error": "HTTP %d：响应不是 JSON" % status, "code": status, "raw": raw_body}
 	if status < 200 or status >= 300:
-		return {"ok": false, "error": "HTTP %d：%s" % [status, _extract_error(parsed)], "code": status, "raw": raw_body.substr(0, 800)}
+		return {"ok": false, "error": "HTTP %d：%s" % [status, _extract_error(parsed)], "code": status, "raw": raw_body, "thinking": _extract_anthropic_thinking(parsed)}
 	var content_text := _extract_anthropic_content(parsed)
+	var thinking_text := _extract_anthropic_thinking(parsed)
 	# 少数中转站即使 /v1/messages 也返回 OpenAI choices 格式，做兼容回退。
 	if content_text.strip_edges() == "" and parsed.get("choices") is Array and not parsed.choices.is_empty():
 		var msg = parsed.choices[0].get("message", {})
@@ -329,9 +376,26 @@ func _chat_anthropic(config: Dictionary, messages: Array) -> Dictionary:
 					content_text += str(part.get("text", ""))
 	if content_text.strip_edges() == "":
 		if parsed.has("error"):
-			return {"ok": false, "error": "接口返回错误：" + _extract_error(parsed), "code": status, "raw": raw_body.substr(0, 800)}
-		return {"ok": false, "error": "Messages 响应中没有可用的 text 内容", "code": status, "raw": raw_body.substr(0, 800)}
-	return {"ok": true, "content": content_text, "code": status, "raw": raw_body}
+			return {"ok": false, "error": "接口返回错误：" + _extract_error(parsed), "code": status, "raw": raw_body, "thinking": thinking_text}
+		return {"ok": false, "error": "Messages 响应中没有可用的 text 内容", "code": status, "raw": raw_body, "thinking": thinking_text}
+	return {"ok": true, "content": content_text, "thinking": thinking_text, "code": status, "raw": raw_body}
+
+
+func _extract_anthropic_thinking(parsed: Dictionary) -> String:
+	var content = parsed.get("content", null)
+	if not (content is Array):
+		return ""
+	var out := ""
+	for block in content:
+		if block is Dictionary and str(block.get("type", "")) in ["thinking", "redacted_thinking"]:
+			if out != "":
+				out += "\n\n"
+			var t = block.get("thinking", "")
+			if t is String and str(t) != "":
+				out += str(t)
+			elif block.has("data"):
+				out += "[redacted thinking block]"
+	return out
 
 
 func _extract_anthropic_content(parsed: Dictionary) -> String:
@@ -497,24 +561,72 @@ func decide(config: Dictionary, view: Dictionary) -> Dictionary:
 		{"role": "system", "content": system_prompt},
 		{"role": "user", "content": user_prompt}
 	]
+	var entry := {
+		"time": Time.get_datetime_string_from_system(false, true),
+		"round": int(view.get("round", {}).get("current_round", 1)),
+		"actor": int(view.get("self", {}).get("id", -1)),
+		"actor_name": str(view.get("self", {}).get("name", "")),
+		"model": str(config.get("model", "")),
+		"protocol": "anthropic" if _is_anthropic(config) else "openai",
+		"endpoint": build_endpoint(str(config.get("base_url", "")), "anthropic" if _is_anthropic(config) else "openai"),
+		"effort": str(config.get("reasoning_effort", "off")),
+		"fast_mode": bool(config.get("fast_mode", false)),
+		"temperature": float(config.get("temperature", 0.4)),
+		"max_tokens": int(config.get("max_tokens", 1024)),
+		"attempts": [],
+		"success": false,
+		"final_error": "",
+		"applied": false,
+		"fallback_used": false,
+		"fallback_reason": ""
+	}
 	var last_error := "未知错误"
 	for attempt in range(2):
+		var input_snapshot: Array = messages.duplicate(true)
 		var resp := await chat(config, messages)
+		var rec := {
+			"attempt": attempt + 1,
+			"time": Time.get_datetime_string_from_system(false, true),
+			"request_messages": input_snapshot,
+			"http_status": int(resp.get("code", resp.get("status", 0))),
+			"http_ok": bool(resp.get("ok", false)),
+			"content": str(resp.get("content", "")),
+			"thinking": str(resp.get("thinking", "")),
+			"raw": str(resp.get("raw", "")),
+			"error": str(resp.get("error", "")),
+			"accepted": false,
+			"validation_error": ""
+		}
 		if not bool(resp.get("ok", false)):
-			return {"ok": false, "error": str(resp.get("error", "API 请求失败")), "attempts": attempt + 1}
+			entry.attempts.append(rec)
+			entry.success = false
+			entry.final_error = str(resp.get("error", "API 请求失败"))
+			LogStore.add_llm_call(entry)
+			return {"ok": false, "error": str(resp.get("error", "API 请求失败")), "attempts": attempt + 1, "llm_call_id": int(entry.get("id", 0)), "http_status": int(rec.http_status)}
 		var content := str(resp.get("content", ""))
 		var parsed := extract_json_object(content)
+		var action := {}
 		if parsed.is_empty():
 			last_error = "模型输出不是可解析的 JSON 对象"
 		else:
-			var action := match_legal_action(parsed, legal)
+			action = match_legal_action(parsed, legal)
 			if not action.is_empty():
-				return {"ok": true, "action": action, "attempts": attempt + 1, "raw_content": content}
+				rec.accepted = true
+				entry.attempts.append(rec)
+				entry.success = true
+				entry.final_error = ""
+				LogStore.add_llm_call(entry)
+				return {"ok": true, "action": action, "attempts": attempt + 1, "raw_content": content, "thinking": str(resp.get("thinking", "")), "llm_call_id": int(entry.get("id", 0)), "http_status": int(rec.http_status)}
 			last_error = "模型给出的动作不在 legal_actions 中"
+		rec.validation_error = last_error
+		entry.attempts.append(rec)
 		if attempt == 0:
 			messages.append({"role": "assistant", "content": content.substr(0, 2000)})
 			messages.append({"role": "user", "content": Rules.build_repair_prompt(last_error)})
-	return {"ok": false, "error": last_error + "（已重试 1 次）", "attempts": 2}
+	entry.success = false
+	entry.final_error = last_error + "（已重试 1 次）"
+	LogStore.add_llm_call(entry)
+	return {"ok": false, "error": last_error + "（已重试 1 次）", "attempts": 2, "llm_call_id": int(entry.get("id", 0))}
 
 
 func test_connection(config: Dictionary) -> Dictionary:

@@ -1,4 +1,5 @@
 class_name MP_ShotgunInteraction extends Node
+const MatchLog = preload("res://ai/ai_log_store.gd")
 
 @export var self_hover_obj : Node3D
 @export var cursor : MP_CursorManager
@@ -230,6 +231,8 @@ func ReceivePacket_Shoot(packet_dictionary : Dictionary = {}):
 	if sent_from == properties.socket_number:
 		properties.has_turn = false
 		properties.is_shooting = true
+		var logged_damage : int = 2 if bool(packet_dictionary.get("barrel_sawed_off", false)) else 1
+		MatchLog.note_shoot(int(packet_dictionary.get("shooter_socket_self", sent_from)), int(packet_dictionary.get("shooter_socket_target", -1)), str(packet_dictionary.get("shooter_shell", "")), logged_damage, bool(packet_dictionary.get("barrel_sawed_off", false)), int(intermediary.game_state.MAIN_active_round_index) + 1)
 		if properties.is_active:
 			Shoot_FirstPerson(packet_dictionary)
 		else:

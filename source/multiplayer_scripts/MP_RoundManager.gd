@@ -1,4 +1,5 @@
 class_name MP_RoundManager extends Node
+const MatchLog = preload("res://ai/ai_log_store.gd")
 
 @export var game_state : MP_GameStateManager
 @export var intro : MP_Intro
@@ -146,6 +147,7 @@ func GameConclusion_Packet():
 
 func GameConclusion(packet : Dictionary):
 	game_state.MAIN_active_match_result_statistics = packet.match_result_statistics
+	MatchLog.finish_match("整场比赛结束")
 	await get_tree().create_timer(1.5, false).timeout
 	intermed.intermed_properties.viewblocker.FadeIn(6, -1.8)
 	await get_tree().create_timer(7, false).timeout

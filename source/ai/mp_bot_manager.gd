@@ -5,6 +5,7 @@ extends Node
 const BuiltinAI = preload("res://ai/ai_builtin.gd")
 const LLMProvider = preload("res://ai/ai_provider.gd")
 const Rules = preload("res://ai/ai_rules.gd")
+const LogStore = preload("res://ai/ai_log_store.gd")
 
 const ID_TO_NAME := {
 	1: "handsaw", 2: "magnifier", 3: "jammer", 4: "cigarettes",
@@ -28,6 +29,7 @@ var initialized := false
 var stats: Dictionary = {}
 var last_shells: Array = []
 var last_round_index := -999
+var logged_round_index := -999
 var recent_events: Array = []
 var busy: Dictionary = {}
 var next_think_at := 0
@@ -50,6 +52,8 @@ func _ready() -> void:
 	round_count = int(room.get("rounds", 3))
 	for entry in room.get("players", []):
 		ai_config_by_socket[int(entry.get("socket", 0))] = entry
+	if LogStore.current.is_empty():
+		LogStore.begin_match({"mode": str(room.get("mode", "")), "rounds": round_count})
 	call_deferred("_try_init")
 
 
@@ -85,6 +89,14 @@ func _try_init() -> void:
 	stats.clear()
 	for p in handler.instance_property_array:
 		stats[int(p.socket_number)] = {"knowledge": [], "grab_ready": 0}
+		var sock := int(p.socket_number)
+		var entry: Dictionary = ai_config_by_socket.get(sock, {})
+		var kind := str(entry.get("kind", "builtin"))
+		if not bool(p.cpu_enabled):
+			kind = "human"
+		var cfg: Dictionary = entry.get("provider", {})
+		var proto := "anthropic" if str(cfg.get("protocol", "openai")) == "anthropic" else "openai"
+		LogStore.register_player(sock, str(p.user_name), kind, str(cfg.get("model", "")), proto)
 		if bool(p.cpu_enabled):
 			# CPU 控制的活跃席位也只由 AI 操作，关闭原版鼠标/键盘交互权限。
 			p.permissions.SetMainPermission(false)
@@ -177,6 +189,9 @@ func _sync_knowledge() -> void:
 	if not (actual is Array):
 		return
 	var rk := _round_key()
+	if rk != logged_round_index:
+		logged_round_index = rk
+		LogStore.note_round_start(rk + 1)
 	var reset_all := false
 	if stats.is_empty():
 		return
@@ -529,24 +544,31 @@ func _begin_ai_turn(p) -> void:
 	# 否则 DeepSeek / 中转站响应超过 1.5 秒时会被不断重发，Token 持续消耗但每次结果都被新 token 作废。
 	st["llm_pending"] = true
 	var result: Dictionary = await provider.decide(cfg, view)
+	var call_id := int(result.get("llm_call_id", 0))
 	if not initialized or not is_instance_valid(p):
 		if int(st.get("llm_token", -1)) == token:
 			st["llm_pending"] = false
+		LogStore.mark_llm_outcome(call_id, {"applied": false, "fallback_used": false, "fallback_reason": "管理器已退出，未应用该动作"})
 		return
 	if int(st.get("llm_token", -1)) != token:
 		return
 	st["llm_pending"] = false
 	if int(game_state.MAIN_active_current_turn_socket) != sock or not bool(p.has_turn) or not busy.is_empty():
+		LogStore.mark_llm_outcome(call_id, {"applied": false, "fallback_used": false, "fallback_reason": "响应返回时回合或棋盘状态已变化，丢弃该动作"})
 		return
 	if bool(result.get("ok", false)):
 		var applied := _apply_decision(p, result.action, 0)
 		if not applied:
 			var apply_msg := "LLM 返回了动作但未能启动原版交互（可能棋盘状态已变化）；回退到内置策略。"
+			LogStore.mark_llm_outcome(call_id, {"applied": false, "fallback_used": true, "fallback_reason": apply_msg})
 			print("[LocalAI] " + apply_msg)
 			_record_event(apply_msg)
 			_apply_decision(p, BuiltinAI.choose(_build_view(p)), 0)
+		else:
+			LogStore.mark_llm_outcome(call_id, {"applied": true, "fallback_used": false, "fallback_reason": ""})
 	else:
 		var msg := "LLM 调用失败：%s；本回合回退到内置策略。" % str(result.get("error", "未知错误"))
+		LogStore.mark_llm_outcome(call_id, {"applied": false, "fallback_used": true, "fallback_reason": msg})
 		print("[LocalAI] " + msg)
 		_record_event(msg)
 		if not initialized or int(game_state.MAIN_active_current_turn_socket) != sock or not bool(p.has_turn) or not busy.is_empty():
