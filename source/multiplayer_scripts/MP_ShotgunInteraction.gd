@@ -179,8 +179,34 @@ func PickupShotgun_ThirdPerson(packet_dictionary : Dictionary = {}):
 	SetShotgunVisible_Local(true)
 	SetShotgunVisible_Global(false)
 	properties.oscillator_manager.LerpToOriginal("hands")
-	animator_shotgun_thirdperson.play("pick up shotgun thirdperson")
+	var _pickup_name := "pick up shotgun thirdperson"
+	if not animator_shotgun_thirdperson.has_animation(_pickup_name):
+		animator_shotgun_thirdperson.play("RESET")
+	else:
+		# 原版此动画在 AnimationPlayer 缓存中的 play(name) 偶尔返回 not found，
+		# 用一个只挂载该动画的临时 AnimationPlayer 播放，确保手臂与霰弹枪模型真正被举起来。
+		_play_compat_animation(animator_shotgun_thirdperson, _pickup_name)
 	PlaySound_ShotgunFoley(false, "pickup")
+
+
+func _play_compat_animation(ap: AnimationPlayer, anim_name: String) -> void:
+	if ap == null or not is_instance_valid(ap) or not ap.has_animation(anim_name):
+		return
+	var anim: Animation = ap.get_animation(anim_name)
+	if anim == null:
+		return
+	var root_target = ap.get_node_or_null(ap.root_node)
+	if root_target == null:
+		root_target = ap.get_parent()
+	var helper := AnimationPlayer.new()
+	helper.name = "AI Pickup Anim Helper"
+	ap.get_parent().add_child(helper)
+	helper.root_node = helper.get_path_to(root_target)
+	helper.add_animation("pickup_compat", anim.duplicate(true))
+	helper.play("pickup_compat")
+	await get_tree().create_timer(maxf(anim.length, 0.1), false).timeout
+	if is_instance_valid(helper):
+		helper.queue_free()
 
 func Shoot(hoverpan_intbranch : MP_InteractionBranch, overriding_intbranch_with_socket : int = 5):
 	properties.intermediary.game_state.StopTimeoutForSocket("turn", properties.socket_number)
@@ -252,7 +278,9 @@ func Shoot_FirstPerson(packet_dictionary : Dictionary = {}):
 
 func Shoot_ThirdPerson(packet_dictionary : Dictionary = {}):
 	look_manager.LookAtDirection(active_shooter_socket_target_direction)
-	animator_shotgun_thirdperson.play("user shoot " + active_shooter_socket_target_direction + " thirdperson")
+	var _shoot_anim := "user shoot " + active_shooter_socket_target_direction + " thirdperson"
+	if animator_shotgun_thirdperson.has_animation(_shoot_anim):
+		animator_shotgun_thirdperson.play(_shoot_anim)
 	PlaySound_ShotgunFoley(false, active_shooter_socket_target_direction)
 	await get_tree().create_timer(.25, false).timeout
 	LookAtShooting()

@@ -615,13 +615,14 @@ func _start_item(p, action: Dictionary) -> bool:
 	_record_event("%s 使用 %s" % [str(p.user_name), Rules.item_zh(item_name)])
 	if item_id == 3:
 		busy["stage"] = "jammer_wait"
-		busy["fire_at"] = now + _fire_delay_ms(int((anim_len + 0.35) * 1000.0))
+		# 视觉动画按原版真实时长播放，不能用行动节奏把等待压到动画中途。
+		busy["fire_at"] = now + int((anim_len + 0.45) * 1000.0)
 	elif item_id == 8:
 		busy["stage"] = "adrenaline_wait"
-		busy["fire_at"] = now + _fire_delay_ms(1350)
+		busy["fire_at"] = now + int(maxf(1.8, anim_len + 0.45) * 1000.0)
 	else:
 		busy["stage"] = "item_wait"
-		busy["fire_at"] = now + _fire_delay_ms(int((anim_len + 0.55) * 1000.0))
+		busy["fire_at"] = now + int((anim_len + 0.55) * 1000.0)
 	return true
 
 
@@ -630,7 +631,7 @@ func _start_shotgun(p, target_socket: int) -> bool:
 		target_socket = int(p.socket_number)
 	busy = {
 		"actor": int(p.socket_number), "target": target_socket,
-		"stage": "shotgun_pickup", "fire_at": _now_ms() + _fire_delay_ms(int((maxf(1.0, _pickup_anim_length(p)) + 0.35) * 1000.0))
+		"stage": "shotgun_pickup", "fire_at": _now_ms() + int((maxf(1.15, _pickup_anim_length(p)) + 0.35) * 1000.0)
 	}
 	_record_event("%s 准备开枪（目标 socket %d）" % [str(p.user_name), target_socket])
 	p.shotgun.PickupShotgun()
@@ -656,45 +657,62 @@ func _advance_busy() -> void:
 	match stage:
 		"jammer_wait":
 			if now >= int(busy.fire_at):
-				if int(p.health_current) > 0 and bool(p.has_turn):
+				if int(p.health_current) > 0 and bool(p.has_turn) and bool(p.is_viewing_jammer) and bool(p.is_interacting_with_item) and not bool(p.is_shooting):
 					p.item_interaction.InteractWIthItemRequest_Secondary({"item_id": 3, "item_selected_socket_number": int(busy.target)})
 					busy["stage"] = "item_wait"
-					busy["fire_at"] = now + _fire_delay_ms(1400)
-				else:
+					busy["fire_at"] = now + 1400
+				elif not bool(p.is_viewing_jammer) and not bool(p.is_interacting_with_item):
 					_complete_busy()
+				elif now > int(busy.fire_at) + 3500:
+					_force_release_item(p)
+					_complete_busy("干扰器等待状态超时，已强制复位手部与道具状态")
 		"adrenaline_wait":
-			if bool(p.is_stealing_item) and now >= int(busy.fire_at):
-				var victim = _get_prop(int(busy.target))
-				var stolen_id: int = int(NAME_TO_ID.get(str(busy.steal_item), 0))
-				if victim != null and stolen_id > 0:
-					var vslot := _find_slot_by_id(victim, stolen_id)
-					var vobj = _item_object(victim, vslot) if vslot >= 0 else null
-					if vobj != null:
-						p.item_interaction.InteractWithItemRequest(vobj, true)
-						var stolen_len := _item_anim_length(p, stolen_id)
-						_record_event("%s 夺取了 %s 的 %s" % [str(p.user_name), str(victim.user_name), Rules.item_zh(str(busy.steal_item))])
-						if stolen_id == 2 or stolen_id == 6:
-							_capture_reveal(p, stolen_id)
-						if stolen_id == 3:
-							busy["stage"] = "adrenaline_jammer_wait"
-							busy["fire_at"] = now + _fire_delay_ms(int((stolen_len + 0.35) * 1000.0))
+			if now >= int(busy.fire_at):
+				if bool(p.is_stealing_item) and int(p.health_current) > 0 and bool(p.has_turn):
+					var victim = _get_prop(int(busy.target))
+					var stolen_id: int = int(NAME_TO_ID.get(str(busy.steal_item), 0))
+					if victim != null and stolen_id > 0:
+						var vslot := _find_slot_by_id(victim, stolen_id)
+						var vobj = _item_object(victim, vslot) if vslot >= 0 else null
+						if vobj != null:
+							# 先锁住阶段，避免请求发出后定时器再次进入重复夺取。
+							busy["stage"] = "adrenaline_waiting_response"
+							p.item_interaction.InteractWithItemRequest(vobj, true)
+							var stolen_len := _item_anim_length(p, stolen_id)
+							_record_event("%s 夺取了 %s 的 %s" % [str(p.user_name), str(victim.user_name), Rules.item_zh(str(busy.steal_item))])
+							if stolen_id == 2 or stolen_id == 6:
+								_capture_reveal(p, stolen_id)
+							if stolen_id == 3:
+								busy["stage"] = "adrenaline_jammer_wait"
+								busy["fire_at"] = now + int((stolen_len + 0.55) * 1000.0)
+							else:
+								busy["stage"] = "item_wait"
+								busy["fire_at"] = now + int((stolen_len + 0.65) * 1000.0)
 						else:
-							busy["stage"] = "item_wait"
-							busy["fire_at"] = now + _fire_delay_ms(int((stolen_len + 0.65) * 1000.0))
+							_force_release_item(p)
+							_complete_busy("肾上腺素找不到可夺取的道具，已取消本次使用")
 					else:
+						_force_release_item(p)
 						_complete_busy()
-				else:
-					_complete_busy()
-			elif now - int(busy.get("started", now)) > 9000 and not bool(p.is_stealing_item):
-				# 兼容极慢动画/异常：超时后结束本次动作等待。
+				elif now > int(busy.fire_at) + 5000:
+					_force_release_item(p)
+					_complete_busy("肾上腺素未进入可夺取状态，已复位")
+		"adrenaline_waiting_response":
+			# 等待原版处理这次夺取请求并切换 has_turn / is_stealing_item 状态。
+			if not bool(p.is_stealing_item):
+				_force_release_item(p)
 				_complete_busy()
+			elif now - int(busy.fire_at) > 2500:
+				_force_release_item(p)
+				_complete_busy("肾上腺素夺取请求无响应，已复位")
 		"adrenaline_jammer_wait":
 			if now >= int(busy.fire_at):
-				if int(p.health_current) > 0 and bool(p.has_turn) and int(busy.inner_target) >= 0:
+				if int(p.health_current) > 0 and bool(p.has_turn) and int(busy.inner_target) >= 0 and bool(p.is_viewing_jammer) and bool(p.is_interacting_with_item):
 					p.item_interaction.InteractWIthItemRequest_Secondary({"item_id": 3, "item_selected_socket_number": int(busy.inner_target)})
 					busy["stage"] = "item_wait"
-					busy["fire_at"] = now + _fire_delay_ms(1400)
-				else:
+					busy["fire_at"] = now + 1400
+				elif now > int(busy.fire_at) + 3500:
+					_force_release_item(p)
 					_complete_busy()
 		"item_wait":
 			if now >= int(busy.fire_at):
@@ -703,15 +721,19 @@ func _advance_busy() -> void:
 				var turn_moved := active_sock != actor_sock
 				var requeued: bool = bool(p.has_turn) and done_idle and not bool(p.is_shooting) and not bool(p.is_holding_item_to_place)
 				if turn_moved or requeued or int(p.health_current) <= 0 or bool(p.is_grabbing_items) or bool(game_state.MAIN_shotgun_loading_in_progress) or bool(game_state.MAIN_running_win_routine):
-					if done_idle or turn_moved or int(p.health_current) <= 0:
+					if done_idle:
+						_complete_busy()
+					elif turn_moved or int(p.health_current) <= 0 or bool(game_state.MAIN_running_win_routine):
+						# 回合已经离开该玩家（或角色死亡）却仍残留道具动作：强制收手，防止道具模型粘在手上。
+						_force_release_item(p)
 						_complete_busy()
 		"shotgun_pickup":
 			if now >= int(busy.fire_at):
 				if int(p.health_current) > 0 and bool(p.has_turn) and bool(p.is_holding_shotgun):
 					p.shotgun.Shoot(null, int(busy.target))
 					busy["stage"] = "shooting"
-					busy["fire_at"] = now + _fire_delay_ms(4200)
-				else:
+					busy["fire_at"] = now + 4200
+				elif now > int(busy.fire_at) + 2800:
 					_complete_busy()
 		"shooting":
 			if now >= int(busy.fire_at):
@@ -721,6 +743,29 @@ func _advance_busy() -> void:
 					_complete_busy()
 		_:
 			_complete_busy()
+
+
+func _force_release_item(p) -> void:
+	if p == null or p.item_interaction == null:
+		return
+	var ii = p.item_interaction
+	if ii.get("animator_items_firstperson") != null:
+		ii.animator_items_firstperson.stop()
+		ii.animator_items_firstperson.play("RESET")
+	if ii.get("animator_items_thirdperson") != null:
+		ii.animator_items_thirdperson.stop()
+		ii.animator_items_thirdperson.play("RESET")
+	if ii.get("jammer") != null:
+		if ii.jammer.get("speaker_fp_jammer_bootup_idle") != null:
+			ii.jammer.speaker_fp_jammer_bootup_idle.stop()
+		if ii.jammer.get("speaker_tp_jammer_bootup_idle") != null:
+			ii.jammer.speaker_tp_jammer_bootup_idle.stop()
+		p.is_viewing_jammer = false
+	if p.get("oscillator_manager") != null:
+		p.oscillator_manager.LerpToOriginal("hands")
+	p.is_on_secondary_interaction = false
+	p.is_stealing_item = false
+	p.is_interacting_with_item = false
 
 
 func _free_inventory_slot(p) -> int:
@@ -734,7 +779,12 @@ func _free_inventory_slot(p) -> int:
 func _handle_grabbing() -> void:
 	var now := _now_ms()
 	for p in handler.instance_property_array:
-		if not bool(p.cpu_enabled) or int(p.health_current) <= 0 or not bool(p.is_grabbing_items):
+		var sock0 := int(p.socket_number)
+		if not bool(p.is_grabbing_items):
+			if stats.has(sock0) and str(stats[sock0].get("grab_phase", "")) != "":
+				stats[sock0]["grab_phase"] = ""
+			continue
+		if not bool(p.cpu_enabled) or int(p.health_current) <= 0:
 			continue
 		var sock := int(p.socket_number)
 		if not stats.has(sock):
@@ -744,14 +794,34 @@ func _handle_grabbing() -> void:
 		var st: Dictionary = stats[sock]
 		if now < int(st.get("grab_ready", 0)):
 			continue
+		var phase := str(st.get("grab_phase", ""))
 		if bool(p.is_holding_item_to_place):
-			var slot := _free_inventory_slot(p)
-			if slot >= 0:
-				p.item_manager.PlaceItemRequest(slot)
-				st["grab_ready"] = now + _fire_delay_ms(1050)
+			if phase != "place_sent" and now >= int(st.get("grab_ready", 0)):
+				var slot := _free_inventory_slot(p)
+				if slot >= 0:
+					st["grab_phase"] = "place_sent"
+					p.item_manager.PlaceItemRequest(slot)
+					# 道具分配是原版手部动画，按真实时长节流，避免高行动节奏下重复请求把物品卡在手上。
+					st["grab_ready"] = now + 1100
+					st["grab_deadline"] = now + 3600
+			elif phase == "place_sent" and now > int(st.get("grab_deadline", 0)):
+				st["grab_phase"] = ""
+				st["grab_ready"] = now + 700
 		else:
-			p.item_manager.GrabItemRequest()
-			st["grab_ready"] = now + _fire_delay_ms(900)
+			if phase == "" or phase == "place_sent":
+				st["grab_phase"] = "grab_sent"
+				st["grab_ready"] = now + 1250
+				st["grab_deadline"] = now + 3500
+				p.item_manager.GrabItemRequest()
+			elif phase == "grab_sent":
+				if now >= int(st.get("grab_ready", 0)) and now < int(st.get("grab_deadline", 0)):
+					# 请求已经发出但原版还在播放抓取动画：只等待，不重复发请求。
+					continue
+				elif now >= int(st.get("grab_deadline", 0)):
+					# 抓取请求未生效才重试一次。
+					st["grab_ready"] = now + 1250
+					st["grab_deadline"] = now + 3500
+					p.item_manager.GrabItemRequest()
 
 
 func _clear_all() -> void:
