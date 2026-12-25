@@ -14,7 +14,7 @@
 SHA-256：
 
 ```text
-83bad77312c48f493d3a66c4f8579adce71bec68c342324949d7923c3e4a34e1
+675d47e3c1535bda203e6e80669b514485cbe2ad7ba28cef2858a28f223da1a4
 ```
 
 也可以直接到 [Releases 页面](https://github.com/wssm401087/buckshot-roulette-ai/releases/tag/v1.4.0) 下载。
