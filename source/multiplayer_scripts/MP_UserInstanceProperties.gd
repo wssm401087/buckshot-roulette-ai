@@ -377,30 +377,18 @@ func ReceivePacket_TimeoutExceeded(packet : Dictionary):
 				intermediary.roundManager.PassTurn(packet.next_turn_socket)
 
 func CancelItemInteractionForHit() -> void:
-	# 被实弹击中时，立即停止可能残留的干扰器循环按压/道具手势，避免死亡或复活动画被道具动画覆盖。
+	# 被实弹击中时只停止干扰器按压循环；手部与道具的离开交给原版退出动画，避免手部静止/道具悬浮。
 	if jammer_manager != null:
 		jammer_manager.looping = false
-	if item_interaction != null:
-		if item_interaction.get("jammer") != null:
-			if item_interaction.jammer.get("speaker_fp_jammer_bootup_idle") != null:
-				item_interaction.jammer.speaker_fp_jammer_bootup_idle.stop()
-			if item_interaction.jammer.get("speaker_tp_jammer_bootup_idle") != null:
-				item_interaction.jammer.speaker_tp_jammer_bootup_idle.stop()
-			if item_interaction.jammer.get("speaker_fp_jammer_beep_single") != null:
-				item_interaction.jammer.speaker_fp_jammer_beep_single.stop()
-		var _ap_fp = item_interaction.get("animator_items_firstperson")
-		if _ap_fp != null and is_instance_valid(_ap_fp):
-			_ap_fp.stop()
-			if _ap_fp.has_animation("RESET"):
-				_ap_fp.play("RESET")
-		var _ap_tp = item_interaction.get("animator_items_thirdperson")
-		if _ap_tp != null and is_instance_valid(_ap_tp):
-			_ap_tp.stop()
-			if _ap_tp.has_animation("RESET"):
-				_ap_tp.play("RESET")
-	if oscillator_manager != null:
-		oscillator_manager.LerpToOriginal("hands")
-	is_viewing_jammer = false
+	if item_interaction != null and item_interaction.get("jammer") != null:
+		if item_interaction.jammer.get("speaker_fp_jammer_bootup_idle") != null:
+			item_interaction.jammer.speaker_fp_jammer_bootup_idle.stop()
+		if item_interaction.jammer.get("speaker_tp_jammer_bootup_idle") != null:
+			item_interaction.jammer.speaker_tp_jammer_bootup_idle.stop()
+		if item_interaction.jammer.get("speaker_fp_jammer_beep_single") != null:
+			item_interaction.jammer.speaker_fp_jammer_beep_single.stop()
+	if is_viewing_jammer and item_interaction != null:
+		item_interaction.ReturnJammerAfterTimeout()
 	is_on_jammer_selection = false
 	is_on_secondary_interaction = false
 	is_stealing_item = false

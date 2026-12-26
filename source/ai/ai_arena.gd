@@ -52,6 +52,8 @@ var provider: Node = null
 var name_edits: Dictionary = {}
 var provider_opts: Dictionary = {}
 var config_overlay: Control = null
+var custom_overlay: Control = null
+var custom_controls: Dictionary = {}
 var config_editing_seat: int = -1
 var config_controls: Dictionary = {}
 var log_overlay: Control = null
@@ -471,8 +473,62 @@ func _default_settings() -> Dictionary:
 		"loads_per_round": 4,
 		"speed": 1.0,
 		"names": ["你", "AI 庄家", "AI 左席", "AI 右席"],
+		"custom_rules": _default_custom_rules(),
 		"configs": [_default_seat_cfg(), _default_seat_cfg(), _default_seat_cfg(), _default_seat_cfg()]
 	}
+
+
+func _default_custom_rules() -> Dictionary:
+	return {
+		"enabled": false,
+		"starting_health": -1,
+		"items": {
+			"1": {"per_player": 2, "max_table": 32, "enabled": true},
+			"2": {"per_player": 2, "max_table": 32, "enabled": true},
+			"3": {"per_player": 1, "max_table": 1, "enabled": true},
+			"4": {"per_player": 1, "max_table": 32, "enabled": true},
+			"5": {"per_player": 8, "max_table": 32, "enabled": true},
+			"6": {"per_player": 8, "max_table": 32, "enabled": true},
+			"8": {"per_player": 4, "max_table": 32, "enabled": true},
+			"9": {"per_player": 4, "max_table": 32, "enabled": true},
+			"10": {"per_player": 1, "max_table": 2, "enabled": true}
+		},
+		"shells": [
+			{"lives": -1, "blanks": -1, "items": -1},
+			{"lives": -1, "blanks": -1, "items": -1},
+			{"lives": -1, "blanks": -1, "items": -1},
+			{"lives": -1, "blanks": -1, "items": -1}
+		]
+	}
+
+
+func _normalize_custom_rules(src) -> Dictionary:
+	var out := _default_custom_rules()
+	if not (src is Dictionary):
+		return out
+	out.enabled = bool(src.get("enabled", false))
+	out.starting_health = clampi(int(src.get("starting_health", -1)), -1, 10)
+	var items = src.get("items", {})
+	if items is Dictionary:
+		for id_key in out["items"].keys():
+			if items.get(id_key) is Dictionary:
+				var s: Dictionary = items[id_key]
+				out.items[id_key] = {
+					"per_player": clampi(int(s.get("per_player", 0)), 0, 16),
+					"max_table": clampi(int(s.get("max_table", 0)), 0, 64),
+					"enabled": bool(s.get("enabled", true))
+				}
+	var shells = src.get("shells", [])
+	if shells is Array:
+		for i in range(mini(4, shells.size())):
+			if shells[i] is Dictionary:
+				var sh: Dictionary = shells[i]
+				out.shells[i] = {
+					"lives": clampi(int(sh.get("lives", -1)), -1, 9),
+					"blanks": clampi(int(sh.get("blanks", -1)), -1, 9),
+					"items": clampi(int(sh.get("items", -1)), -1, 8)
+				}
+	return out
 
 
 func _load_settings() -> void:
@@ -494,6 +550,7 @@ func _load_settings() -> void:
 	settings.rounds = clampi(int(parsed.get("rounds", 3)), 1, 7)
 	settings.loads_per_round = clampi(int(parsed.get("loads_per_round", 4)), 2, 4)
 	settings.speed = clampf(float(parsed.get("speed", 1.0)), 0.25, 3.0)
+	settings.custom_rules = _normalize_custom_rules(parsed.get("custom_rules", {}))
 	if parsed.get("names") is Array:
 		for i in range(mini(4, parsed["names"].size())):
 			settings.names[i] = str(parsed["names"][i])
@@ -691,6 +748,9 @@ func _show_setup() -> void:
 	var rule_hint := _wrapped_label("2 人：3–4 生命、2–4 道具；3 人：4–5 生命、3–5 道具；4 人：3–5 生命、3–4 道具。轮胜最多者夺冠，同轮胜比总伤害。", 11, C_MUTED)
 	options_v.add_child(rule_hint)
 	left_v.add_child(_hsep())
+	var custom_btn := _button("自定义道具 / 子弹" + ("（已开启）" if bool(settings.get("custom_rules", {}).get("enabled", false)) else ""), _on_custom_rules_pressed, false, 34)
+	custom_btn.tooltip_text = "像原版自定义对局一样设置起始生命、每种道具的每人/场上上限与启用状态，以及每匣的实弹/空包弹/道具数量。"
+	left_v.add_child(custom_btn)
 	var start_btn := _button("开始对局  ▶", _on_start_pressed, true, 46)
 	left_v.add_child(start_btn)
 
@@ -1167,6 +1227,205 @@ func _open_classic() -> void:
 # ═══════════════════════════════════════════════════════════════════════
 # AI / LLM 配置对话框
 # ═══════════════════════════════════════════════════════════════════════
+
+const CUSTOM_ITEM_ROWS := [
+	[1, "手锯", "handsaw"], [2, "放大镜", "magnifier"], [3, "干扰器", "jammer"],
+	[4, "香烟", "cigarettes"], [5, "啤酒", "beer"], [6, "燃烧手机", "burner_phone"],
+	[8, "肾上腺素", "adrenaline"], [9, "逆变器", "inverter"], [10, "指示器遥控器", "remote"]
+]
+
+
+func _close_custom_overlay() -> void:
+	if custom_overlay != null and is_instance_valid(custom_overlay):
+		custom_overlay.queue_free()
+	custom_overlay = null
+	custom_controls = {}
+
+
+func _on_custom_rules_pressed() -> void:
+	_capture_setup_fields()
+	_close_custom_overlay()
+	var rules := _normalize_custom_rules(settings.get("custom_rules", {}))
+	custom_controls = {}
+	custom_overlay = ColorRect.new()
+	(custom_overlay as ColorRect).color = Color(0.0, 0.0, 0.0, 0.82)
+	(custom_overlay as ColorRect).mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(custom_overlay)
+	custom_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var center := CenterContainer.new()
+	custom_overlay.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var panel := _panel(C_PANEL, C_ACCENT, 18, 14, 18, 14)
+	panel.custom_minimum_size = Vector2(780, 506)
+	center.add_child(panel)
+	var v := _vbox(6)
+	panel.add_child(v)
+	v.add_child(_label("自定义道具与子弹 · 原版规则", 19, C_ACCENT))
+	v.add_child(_wrapped_label("关闭时全部使用原版随机规则；开启后以下设置应用到所有轮次与 4 次循环装填。数量填 -1 表示随机。", 11, C_MUTED))
+	v.add_child(_hsep())
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus = false
+	v.add_child(scroll)
+	var fields := _vbox(7)
+	fields.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(fields)
+	var enable_chk := CheckBox.new()
+	enable_chk.text = "启用自定义规则（关闭则使用原版随机：生命、子弹、道具全部默认）"
+	enable_chk.button_pressed = bool(rules.enabled)
+	fields.add_child(enable_chk)
+	custom_controls["enabled"] = enable_chk
+	var health_row := _hbox(8)
+	fields.add_child(health_row)
+	health_row.add_child(_fixed_label("起始生命", 88))
+	var health_spin := SpinBox.new()
+	health_spin.min_value = -1; health_spin.max_value = 10; health_spin.step = 1
+	health_spin.value = int(rules.starting_health)
+	health_spin.suffix = "（-1 = 随机）"
+	health_spin.custom_minimum_size = Vector2(150, 0)
+	health_spin.tooltip_text = "每名玩家本轮起始生命值；-1 表示使用原版随机范围（2 人 3–4，3 人 4–5，4 人 3–5）。"
+	health_row.add_child(health_spin)
+	custom_controls["starting_health"] = health_spin
+	fields.add_child(_hsep())
+	fields.add_child(_label("道具设置（取消勾选 = 本局不生成该道具）", 13, C_ACCENT))
+	var item_controls: Dictionary = {}
+	for meta in CUSTOM_ITEM_ROWS:
+		var item_id := int(meta[0])
+		var id_key := str(item_id)
+		var ic: Dictionary = rules.items[id_key]
+		var row := _hbox(6)
+		fields.add_child(row)
+		var chk := CheckBox.new()
+		chk.text = "%s  %s" % [str(meta[1]), str(meta[2])]
+		chk.button_pressed = bool(ic.enabled)
+		chk.custom_minimum_size = Vector2(230, 0)
+		chk.add_theme_font_size_override("font_size", 12)
+		row.add_child(chk)
+		row.add_child(_label("每人上限", 11, C_MUTED))
+		var per_spin := SpinBox.new()
+		per_spin.min_value = 0; per_spin.max_value = 16; per_spin.step = 1
+		per_spin.value = int(ic.per_player)
+		per_spin.custom_minimum_size = Vector2(76, 0)
+		row.add_child(per_spin)
+		row.add_child(_label("场上上限", 11, C_MUTED))
+		var table_spin := SpinBox.new()
+		table_spin.min_value = 0; table_spin.max_value = 64; table_spin.step = 1
+		table_spin.value = int(ic.max_table)
+		table_spin.custom_minimum_size = Vector2(76, 0)
+		row.add_child(table_spin)
+		row.add_child(_expander())
+		item_controls[id_key] = {"enabled": chk, "per_player": per_spin, "max_table": table_spin}
+	custom_controls["items"] = item_controls
+	fields.add_child(_hsep())
+	fields.add_child(_label("弹匣设置（4 个装填循环；-1 = 随机）", 13, C_ACCENT))
+	var shell_controls: Array = []
+	for i in range(4):
+		var sh: Dictionary = rules.shells[i]
+		var srow := _hbox(6)
+		fields.add_child(srow)
+		srow.add_child(_fixed_label("装填 %d" % (i + 1), 68))
+		var sdict := {}
+		for pair in [["lives", "实弹", 9], ["blanks", "空包弹", 9], ["items", "道具数", 8]]:
+			var key := str(pair[0])
+			srow.add_child(_label(str(pair[1]), 11, C_MUTED))
+			var spin := SpinBox.new()
+			spin.min_value = -1; spin.max_value = int(pair[2]); spin.step = 1
+			spin.value = int(sh[key])
+			spin.custom_minimum_size = Vector2(74, 0)
+			spin.tooltip_text = "-1 表示随机；实弹与空包弹不能同时为 0"
+			srow.add_child(spin)
+			sdict[key] = spin
+		srow.add_child(_expander())
+		shell_controls.append(sdict)
+	custom_controls["shells"] = shell_controls
+	var status := _wrapped_label("", 11, C_RED)
+	status.custom_minimum_size = Vector2(0, 20)
+	v.add_child(status)
+	custom_controls["status"] = status
+	var buttons := _hbox(8)
+	v.add_child(buttons)
+	buttons.add_child(_expander())
+	var cancel_btn := _button("取消", _close_custom_overlay, false, 34)
+	buttons.add_child(cancel_btn)
+	var save_btn := _button("保存", _on_custom_rules_save, true, 34)
+	save_btn.custom_minimum_size = Vector2(92, 34)
+	buttons.add_child(save_btn)
+
+
+func _on_custom_rules_save() -> void:
+	var enabled_chk: CheckBox = custom_controls.get("enabled")
+	var health_spin: SpinBox = custom_controls.get("starting_health")
+	var status: Label = custom_controls.get("status")
+	var health := int(health_spin.value) if health_spin != null else -1
+	if enabled_chk != null and enabled_chk.button_pressed and health == 0:
+		if status != null:
+			status.text = "起始生命不能为 0；填 -1 使用原版随机，或 1–10 的固定值。"
+		return
+	var item_map: Dictionary = {}
+	var item_controls: Dictionary = custom_controls.get("items", {})
+	for id_key in item_controls.keys():
+		var ic: Dictionary = item_controls[id_key]
+		item_map[id_key] = {
+			"per_player": int(ic.per_player.value),
+			"max_table": int(ic.max_table.value),
+			"enabled": bool(ic.enabled.button_pressed)
+		}
+	var shells: Array = []
+	var shell_controls: Array = custom_controls.get("shells", [])
+	for i in range(shell_controls.size()):
+		var sd: Dictionary = shell_controls[i]
+		var lives := int(sd.lives.value)
+		var blanks := int(sd.blanks.value)
+		var items := int(sd.items.value)
+		if enabled_chk != null and enabled_chk.button_pressed and lives >= 0 and blanks >= 0 and lives + blanks == 0:
+			if status != null:
+				status.text = "装填 %d 的实弹和空包弹不能同时为 0（至少填 1）；-1 表示随机。" % (i + 1)
+			return
+		shells.append({"lives": lives, "blanks": blanks, "items": items})
+	settings.custom_rules = {
+		"enabled": bool(enabled_chk.button_pressed) if enabled_chk != null else false,
+		"starting_health": health,
+		"items": item_map,
+		"shells": shells
+	}
+	_close_custom_overlay()
+	_save_settings()
+	_show_setup()
+
+
+func _apply_custom_rules_to_cust(cust: Dictionary) -> void:
+	var rules := _normalize_custom_rules(settings.get("custom_rules", {}))
+	if not bool(rules.enabled):
+		return
+	for r in cust.round_property_array:
+		if not (r is Dictionary):
+			continue
+		r["starting_health"] = int(rules.starting_health)
+		var ips = r.get("item_properties", [])
+		if ips is Array:
+			for ip in ips:
+				if ip is Dictionary and rules.items.has(str(int(ip.get("item_id", 0)))):
+					var ic: Dictionary = rules.items[str(int(ip.get("item_id", 0)))]
+					ip["max_per_player"] = int(ic.per_player)
+					ip["max_on_table"] = int(ic.max_table)
+					ip["is_ingame"] = bool(ic.enabled)
+		var sp = r.get("shell_load_properties", [])
+		if not (sp is Array):
+			sp = []
+		while sp.size() < 4:
+			var extra := {"sequence_index": sp.size(), "number_of_blanks": -1, "number_of_lives": -1, "number_of_items": -1}
+			sp.append(extra)
+		for i in range(4):
+			if not (sp[i] is Dictionary):
+				sp[i] = {"sequence_index": i}
+			sp[i]["sequence_index"] = i
+			sp[i]["number_of_lives"] = int(rules.shells[i].lives)
+			sp[i]["number_of_blanks"] = int(rules.shells[i].blanks)
+			sp[i]["number_of_items"] = int(rules.shells[i].items)
+		r["shell_load_properties"] = sp
+
 
 func _on_config_pressed(seat: int) -> void:
 	_capture_setup_fields()
@@ -1735,6 +1994,7 @@ func _launch_match(player_cfgs: Array, opts: Dictionary) -> void:
 	if rp.size() > rounds_n:
 		rp.resize(rounds_n)
 	cust["round_property_array"] = rp
+	_apply_custom_rules_to_cust(cust)
 	GlobalVariables.active_match_customization_dictionary = cust
 	# 原版调试多人模式以 1234 作为本机主机 id；其余席位为本地 AI/模拟玩家。
 	GlobalSteam.STEAM_ID = 1234

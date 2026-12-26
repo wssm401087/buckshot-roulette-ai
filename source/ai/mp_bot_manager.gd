@@ -430,8 +430,14 @@ func _item_anim_length(p, item_id: int) -> float:
 
 
 func _pickup_anim_length(p) -> float:
-	var who := "first person" if bool(p.is_active) else "thirdperson"
-	return maxf(0.9, _get_anim_length(p, "pick up shotgun " + who) if who == "thirdperson" else 1.55)
+	if bool(p.is_active):
+		return 1.55
+	var ap = p.shotgun.get("animator_shotgun_thirdperson")
+	if ap != null:
+		var anim = ap.get_animation("pick up shotgun thirdperson")
+		if anim != null:
+			return maxf(0.9, float(anim.length))
+	return 2.2
 
 
 func _think_delay_ms() -> int:
@@ -458,7 +464,8 @@ func _write_debug_status() -> void:
 			"jammed": bool(p.is_jammed), "grab": bool(p.is_grabbing_items), "hold_item": bool(p.is_holding_item_to_place),
 			"holding_gun": bool(p.is_holding_shotgun), "shooting": bool(p.is_shooting),
 			"interacting": bool(p.is_interacting_with_item), "steal": bool(p.is_stealing_item),
-			"view_jammer": bool(p.is_viewing_jammer), "secondary": bool(p.is_on_secondary_interaction)
+			"view_jammer": bool(p.is_viewing_jammer), "secondary": bool(p.is_on_secondary_interaction),
+			"hands_visible": _visible_hand_parts(p)
 		})
 	var data := {
 		"now": now, "active": int(game_state.MAIN_active_current_turn_socket),
@@ -471,6 +478,24 @@ func _write_debug_status() -> void:
 	if f != null:
 		f.store_string(JSON.stringify(data, "  ", false))
 		f.close()
+
+
+func _visible_hand_parts(p) -> int:
+	if p == null or p.get("hands") == null:
+		return -1
+	var h = p.hands
+	var c := 0
+	for key in ["hand_parent_default_L", "hand_parent_default_R", "hand_parent_L", "hand_parent_R"]:
+		var n = h.get(key)
+		if n != null and is_instance_valid(n) and n.visible:
+			c += 1
+	for key in ["user_item_array_hand_L", "user_item_array_hand_R", "user_item_array_mesh_L", "user_item_array_mesh_R"]:
+		var arr = h.get(key)
+		if arr != null:
+			for n in arr:
+				if n != null and is_instance_valid(n) and n.visible:
+					c += 1
+	return c
 
 
 func _capture_reveal(p, item_id: int) -> void:
@@ -616,7 +641,8 @@ func _start_item(p, action: Dictionary) -> bool:
 	if item_id == 3:
 		busy["stage"] = "jammer_wait"
 		# 视觉动画按原版真实时长播放，不能用行动节奏把等待压到动画中途。
-		busy["fire_at"] = now + int((anim_len + 0.45) * 1000.0)
+		# 原版先 Hands_Pickup（第一人称 .6s / 第三人称 .4s），再播干扰器启动动画（含按钮/提示轨）。
+		busy["fire_at"] = now + int((anim_len + (0.75 if bool(p.is_active) else 0.55)) * 1000.0)
 	elif item_id == 8:
 		busy["stage"] = "adrenaline_wait"
 		busy["fire_at"] = now + int(maxf(1.8, anim_len + 0.45) * 1000.0)
@@ -654,17 +680,31 @@ func _advance_busy() -> void:
 		return
 	var stage := str(busy.get("stage", ""))
 	var now := _now_ms()
-	if int(p.health_current) <= 0 and stage in ["jammer_wait", "adrenaline_wait", "adrenaline_waiting_response", "adrenaline_jammer_wait", "item_wait"]:
+	if int(p.health_current) <= 0 and stage in ["jammer_wait", "jammer_confirm_wait", "adrenaline_wait", "adrenaline_waiting_response", "adrenaline_jammer_wait", "item_wait"]:
 		_force_release_item(p)
 		_complete_busy()
 		return
 	match stage:
 		"jammer_wait":
 			if now >= int(busy.fire_at):
-				if int(p.health_current) > 0 and bool(p.has_turn) and bool(p.is_viewing_jammer) and bool(p.is_interacting_with_item) and not bool(p.is_shooting):
-					p.item_interaction.InteractWIthItemRequest_Secondary({"item_id": 3, "item_selected_socket_number": int(busy.target)})
-					busy["stage"] = "item_wait"
-					busy["fire_at"] = now + 1400
+				if int(p.health_current) > 0 and bool(p.has_turn) and bool(p.is_viewing_jammer) and bool(p.is_interacting_with_item) and (bool(p.is_on_jammer_selection) or not bool(p.is_active)) and not bool(p.is_shooting):
+					# 第三人称 AI 席位的启动动画不会调用原版 BootupFinished（那是第一人称选择界面的回调），
+					# 这里按原版 BootupFinished 的内容补做：刷新合法目标、准备方向选择状态。
+					if not bool(p.is_active):
+						p.jammer_manager.SetValidTargets()
+						p.jammer_manager.previous_input = ""
+					var _dir := str(p.GetDirection(int(p.socket_number), int(busy.target)))
+					p.jammer_manager.GetInput(_dir)
+					if bool(p.jammer_manager.selected_target_is_valid):
+						# 完全走原版 ConfirmButton：设置目标屏幕、looping、1.5 秒确认、二次请求、镜头转到目标再回来、退出动画与收手。
+						p.jammer_manager.ConfirmButton()
+						busy["stage"] = "jammer_confirm_wait"
+						var _exit_len := _get_anim_length(p, "use item id 3 first person_secondary exit" if bool(p.is_active) else "use item id 3 third person_secondary exit")
+						busy["fire_at"] = now + int((1.5 + maxf(1.2, _exit_len) + 1.2) * 1000.0)
+					else:
+						p.jammer_manager.Reset()
+						_force_release_item(p)
+						_complete_busy("干扰器目标已失效，取消本次使用")
 				elif not bool(p.is_viewing_jammer) and not bool(p.is_interacting_with_item):
 					_complete_busy()
 				elif now > int(busy.fire_at) + 3500:
@@ -711,10 +751,21 @@ func _advance_busy() -> void:
 				_complete_busy("肾上腺素夺取请求无响应，已复位")
 		"adrenaline_jammer_wait":
 			if now >= int(busy.fire_at):
-				if int(p.health_current) > 0 and bool(p.has_turn) and int(busy.inner_target) >= 0 and bool(p.is_viewing_jammer) and bool(p.is_interacting_with_item):
-					p.item_interaction.InteractWIthItemRequest_Secondary({"item_id": 3, "item_selected_socket_number": int(busy.inner_target)})
-					busy["stage"] = "item_wait"
-					busy["fire_at"] = now + 1400
+				if int(p.health_current) > 0 and bool(p.has_turn) and int(busy.inner_target) >= 0 and bool(p.is_viewing_jammer) and bool(p.is_interacting_with_item) and (bool(p.is_on_jammer_selection) or not bool(p.is_active)):
+					if not bool(p.is_active):
+						p.jammer_manager.SetValidTargets()
+						p.jammer_manager.previous_input = ""
+					var _dir2 := str(p.GetDirection(int(p.socket_number), int(busy.inner_target)))
+					p.jammer_manager.GetInput(_dir2)
+					if bool(p.jammer_manager.selected_target_is_valid):
+						p.jammer_manager.ConfirmButton()
+						busy["stage"] = "jammer_confirm_wait"
+						var _exit_len2 := _get_anim_length(p, "use item id 3 first person_secondary exit" if bool(p.is_active) else "use item id 3 third person_secondary exit")
+						busy["fire_at"] = now + int((1.5 + maxf(1.2, _exit_len2) + 1.2) * 1000.0)
+					else:
+						p.jammer_manager.Reset()
+						_force_release_item(p)
+						_complete_busy("干扰器目标已失效，取消本次使用")
 				elif now > int(busy.fire_at) + 3500:
 					_force_release_item(p)
 					_complete_busy()
@@ -731,6 +782,22 @@ func _advance_busy() -> void:
 						# 回合已经离开该玩家（或角色死亡）却仍残留道具动作：强制收手，防止道具模型粘在手上。
 						_force_release_item(p)
 						_complete_busy()
+		"jammer_exit_wait":
+			if now >= int(busy.fire_at):
+				var done_idle_j: bool = not bool(p.is_interacting_with_item) and not bool(p.is_on_secondary_interaction) and not bool(p.is_stealing_item) and not bool(p.is_viewing_jammer)
+				if done_idle_j:
+					_complete_busy()
+				elif now > int(busy.fire_at) + 2500:
+					_force_release_item(p)
+					_complete_busy()
+		"jammer_confirm_wait":
+			if now >= int(busy.fire_at):
+				var done_j: bool = not bool(p.is_interacting_with_item) and not bool(p.is_on_secondary_interaction) and not bool(p.is_stealing_item) and not bool(p.is_viewing_jammer) and not bool(p.jammer_manager.looping)
+				if done_j:
+					_complete_busy()
+				elif now > int(busy.fire_at) + 3000:
+					_force_release_item(p)
+					_complete_busy()
 		"shotgun_pickup":
 			if now >= int(busy.fire_at):
 				if int(p.health_current) > 0 and bool(p.has_turn) and bool(p.is_holding_shotgun):
@@ -753,12 +820,9 @@ func _force_release_item(p) -> void:
 	if p == null or p.item_interaction == null:
 		return
 	var ii = p.item_interaction
-	if ii.get("animator_items_firstperson") != null:
-		ii.animator_items_firstperson.stop()
-		ii.animator_items_firstperson.play("RESET")
-	if ii.get("animator_items_thirdperson") != null:
-		ii.animator_items_thirdperson.stop()
-		ii.animator_items_thirdperson.play("RESET")
+	if bool(p.is_viewing_jammer):
+		# 只用原版退出流程收手，不能硬切 RESET 或隐藏整只手，否则后续手部动画会静止、道具悬浮。
+		ii.ReturnJammerAfterTimeout()
 	if ii.get("jammer") != null:
 		if ii.jammer.get("speaker_fp_jammer_bootup_idle") != null:
 			ii.jammer.speaker_fp_jammer_bootup_idle.stop()
@@ -784,6 +848,23 @@ func _free_inventory_slot(p) -> int:
 		if d == null or d == {}:
 			return i
 	return -1
+
+
+func _briefcase_open_ms(p) -> int:
+	var ap = null
+	var anim_name := ""
+	if bool(p.is_active):
+		ap = p.item_manager.get("animator_briefcase")
+		anim_name = "place briefcase"
+	else:
+		ap = p.item_manager.get("animator_briefcase_tp")
+		anim_name = "place briefcase third person"
+	var length_s := 1.1
+	if ap != null:
+		var anim = ap.get_animation(anim_name)
+		if anim != null:
+			length_s = maxf(1.1, float(anim.length))
+	return int((length_s + 0.25) * 1000.0)
 
 
 func _handle_grabbing() -> void:
@@ -818,7 +899,19 @@ func _handle_grabbing() -> void:
 				st["grab_phase"] = ""
 				st["grab_ready"] = now + 700
 		else:
-			if phase == "" or phase == "place_sent":
+			if phase == "":
+				# 原版先播开盖/公文包落桌动画，再允许弹出和抓取；不能同一帧点 Grab。
+				st["grab_phase"] = "opening"
+				st["grab_ready"] = now + _briefcase_open_ms(p)
+				st["grab_deadline"] = now + 6000
+			elif phase == "opening":
+				if now < int(st.get("grab_ready", 0)):
+					continue
+				st["grab_phase"] = "grab_sent"
+				st["grab_ready"] = now + 1250
+				st["grab_deadline"] = now + 3500
+				p.item_manager.GrabItemRequest()
+			elif phase == "place_sent":
 				st["grab_phase"] = "grab_sent"
 				st["grab_ready"] = now + 1250
 				st["grab_deadline"] = now + 3500

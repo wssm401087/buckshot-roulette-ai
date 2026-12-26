@@ -202,14 +202,14 @@ func _play_compat_animation(ap: AnimationPlayer, anim_name: String) -> void:
 	helper.name = "AI Pickup Anim Helper"
 	ap.get_parent().add_child(helper)
 	helper.root_node = helper.get_path_to(root_target)
-	helper.add_animation("pickup_compat", anim.duplicate(true))
-	# 等一帧让 AnimationPlayer 重建缓存；同一帧 add_animation 后立即 play 会报缓存中找不到。
+	var lib := AnimationLibrary.new()
+	lib.add_animation("pickup_compat", anim.duplicate(true))
+	helper.add_animation_library("", lib)
 	await get_tree().process_frame
-	if not is_instance_valid(helper) or not helper.has_animation("pickup_compat"):
-		if is_instance_valid(helper):
-			helper.queue_free()
+	if not is_instance_valid(helper):
 		return
-	helper.play("pickup_compat")
+	if helper.has_animation("pickup_compat"):
+		helper.play("pickup_compat")
 	await get_tree().create_timer(maxf(anim.length, 0.1), false).timeout
 	if is_instance_valid(helper):
 		helper.queue_free()
